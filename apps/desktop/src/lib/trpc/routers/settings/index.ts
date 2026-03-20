@@ -799,6 +799,26 @@ export const createSettingsRouter = () => {
 				return { success: true };
 			}),
 
+		getNewWorkspaceMode: publicProcedure.query(() => {
+			const row = getSettings();
+			return row.newWorkspaceMode ?? "quick";
+		}),
+
+		setNewWorkspaceMode: publicProcedure
+			.input(z.object({ mode: z.enum(["quick", "advanced"]) }))
+			.mutation(({ input }) => {
+				localDb
+					.insert(settings)
+					.values({ id: 1, newWorkspaceMode: input.mode })
+					.onConflictDoUpdate({
+						target: settings.id,
+						set: { newWorkspaceMode: input.mode },
+					})
+					.run();
+
+				return { success: true };
+			}),
+
 		// TODO: remove telemetry procedures once telemetry_enabled column is dropped
 		getTelemetryEnabled: publicProcedure.query(() => {
 			return true;

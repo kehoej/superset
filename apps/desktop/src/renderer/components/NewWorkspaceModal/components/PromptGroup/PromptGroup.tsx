@@ -12,22 +12,12 @@ import {
 	useProviderAttachments,
 } from "@superset/ui/ai-elements/prompt-input";
 import {
-	Command,
-	CommandEmpty,
-	CommandGroup,
-	CommandInput,
-	CommandItem,
-	CommandList,
-	CommandSeparator,
-} from "@superset/ui/command";
-import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@superset/ui/dropdown-menu";
 import { Input } from "@superset/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "@superset/ui/popover";
 import { toast } from "@superset/ui/sonner";
 import { cn } from "@superset/ui/utils";
 import { AnimatePresence, motion } from "framer-motion";
@@ -37,64 +27,34 @@ import {
 	PaperclipIcon,
 	PlusIcon,
 } from "lucide-react";
-import {
-	forwardRef,
-	useCallback,
-	useEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
-import { GoGitBranch } from "react-icons/go";
-import { HiCheck, HiChevronUpDown } from "react-icons/hi2";
-import { LuFolderGit, LuFolderOpen, LuGitPullRequest } from "react-icons/lu";
+import { forwardRef, useCallback, useEffect, useRef, useState } from "react";
+import { LuGitPullRequest } from "react-icons/lu";
 import { SiLinear } from "react-icons/si";
 import { AgentSelect } from "renderer/components/AgentSelect";
 import { LinkedIssuePill } from "renderer/components/Chat/ChatInterface/components/ChatInputFooter/components/LinkedIssuePill";
 import { IssueLinkCommand } from "renderer/components/Chat/ChatInterface/components/IssueLinkCommand";
-import { useAgentLaunchPreferences } from "renderer/hooks/useAgentLaunchPreferences";
 import { electronTrpc } from "renderer/lib/electron-trpc";
-import { formatRelativeTime } from "renderer/lib/formatRelativeTime";
-import { resolveEffectiveWorkspaceBaseBranch } from "renderer/lib/workspaceBaseBranch";
-import { ProjectThumbnail } from "renderer/screens/main/components/WorkspaceSidebar/ProjectSection/ProjectThumbnail";
 import { useHotkeysStore } from "renderer/stores/hotkeys/store";
 import {
 	useSetIsGeneratingBranchName,
 	useSetPendingWorkspace,
 } from "renderer/stores/new-workspace-modal";
-import { buildPromptAgentLaunchRequest } from "shared/utils/agent-launch-request";
-import {
-	type AgentDefinitionId,
-	getEnabledAgentConfigs,
-	indexResolvedAgentConfigs,
-} from "shared/utils/agent-settings";
 import { sanitizeBranchNameWithMaxLength } from "shared/utils/branch";
+import { useWorkspaceBranchData } from "../../hooks/useWorkspaceBranchData";
+import {
+	convertBlobUrlToDataUrl,
+	useWorkspaceAgentPreferences,
+	type WorkspaceCreateAgent,
+} from "../../hooks/useWorkspaceCreate";
 import type { LinkedPR } from "../../NewWorkspaceModalDraftContext";
 import { useNewWorkspaceModalDraft } from "../../NewWorkspaceModalDraftContext";
+import { BaseBranchPickerInline } from "../BaseBranchPickerInline";
+import { type ProjectOption, ProjectPickerPill } from "../ProjectPickerPill";
 import { LinkedPRPill } from "./components/LinkedPRPill";
 import { PRLinkCommand } from "./components/PRLinkCommand";
 
-type WorkspaceCreateAgent = AgentDefinitionId | "none";
-
-const AGENT_STORAGE_KEY = "lastSelectedWorkspaceCreateAgent";
-
 const PILL_BUTTON_CLASS =
 	"!h-[22px] min-h-0 rounded-md border-[0.5px] border-border bg-foreground/[0.04] shadow-none text-[11px]";
-
-type ConvertedFile = {
-	data: string;
-	mediaType: string;
-	filename?: string;
-};
-
-interface ProjectOption {
-	id: string;
-	name: string;
-	color: string;
-	githubOwner: string | null;
-	iconUrl: string | null;
-	hideImage: boolean | null;
-}
 
 interface PromptGroupProps {
 	projectId: string | null;
@@ -142,248 +102,6 @@ const PlusMenu = forwardRef<
 	);
 });
 
-function ProjectPickerPill({
-	selectedProject,
-	recentProjects,
-	onSelectProject,
-	onImportRepo,
-	onNewProject,
-}: {
-	selectedProject: ProjectOption | undefined;
-	recentProjects: ProjectOption[];
-	onSelectProject: (projectId: string) => void;
-	onImportRepo: () => void;
-	onNewProject: () => void;
-}) {
-	const [open, setOpen] = useState(false);
-
-	return (
-		<Popover open={open} onOpenChange={setOpen}>
-			<PopoverTrigger asChild>
-				<PromptInputButton
-					className={`${PILL_BUTTON_CLASS} px-1.5 gap-1 text-foreground w-auto max-w-[140px]`}
-				>
-					{selectedProject && (
-						<ProjectThumbnail
-							projectId={selectedProject.id}
-							projectName={selectedProject.name}
-							projectColor={selectedProject.color}
-							githubOwner={selectedProject.githubOwner}
-							iconUrl={selectedProject.iconUrl}
-							hideImage={selectedProject.hideImage ?? false}
-							className="!size-3"
-						/>
-					)}
-					<span className="truncate">
-						{selectedProject?.name ?? "Select project"}
-					</span>
-					<HiChevronUpDown className="size-3 shrink-0 text-muted-foreground" />
-				</PromptInputButton>
-			</PopoverTrigger>
-			<PopoverContent align="start" className="w-60 p-0">
-				<Command>
-					<CommandInput placeholder="Search projects..." />
-					<CommandList>
-						<CommandEmpty>No projects found.</CommandEmpty>
-						<CommandGroup>
-							{recentProjects.map((project) => (
-								<CommandItem
-									key={project.id}
-									value={project.name}
-									onSelect={() => {
-										onSelectProject(project.id);
-										setOpen(false);
-									}}
-								>
-									<ProjectThumbnail
-										projectId={project.id}
-										projectName={project.name}
-										projectColor={project.color}
-										githubOwner={project.githubOwner}
-										iconUrl={project.iconUrl}
-										hideImage={project.hideImage ?? false}
-									/>
-									{project.name}
-									{project.id === selectedProject?.id && (
-										<HiCheck className="ml-auto size-4" />
-									)}
-								</CommandItem>
-							))}
-						</CommandGroup>
-						<CommandSeparator alwaysRender />
-						<CommandGroup forceMount>
-							<CommandItem
-								forceMount
-								onSelect={() => {
-									setOpen(false);
-									onImportRepo();
-								}}
-							>
-								<LuFolderOpen className="size-4" />
-								Open project
-							</CommandItem>
-							<CommandItem
-								forceMount
-								onSelect={() => {
-									setOpen(false);
-									onNewProject();
-								}}
-							>
-								<LuFolderGit className="size-4" />
-								New project
-							</CommandItem>
-						</CommandGroup>
-					</CommandList>
-				</Command>
-			</PopoverContent>
-		</Popover>
-	);
-}
-
-function BaseBranchPickerInline({
-	effectiveBaseBranch,
-	defaultBranch,
-	isBranchesLoading,
-	isBranchesError,
-	branches,
-	worktreeBranches,
-	onSelectBaseBranch,
-}: {
-	effectiveBaseBranch: string | null;
-	defaultBranch?: string;
-	isBranchesLoading: boolean;
-	isBranchesError: boolean;
-	branches: Array<{ name: string; lastCommitDate: number }>;
-	worktreeBranches: Set<string>;
-	onSelectBaseBranch: (branchName: string) => void;
-}) {
-	const [open, setOpen] = useState(false);
-	const [branchSearch, setBranchSearch] = useState("");
-	const [filterMode, setFilterMode] = useState<"all" | "worktrees">("all");
-
-	const filteredBranches = useMemo(() => {
-		if (!branches.length) return [];
-		if (!branchSearch) return branches;
-		const searchLower = branchSearch.toLowerCase();
-		return branches.filter((branch) =>
-			branch.name.toLowerCase().includes(searchLower),
-		);
-	}, [branches, branchSearch]);
-
-	const displayBranches = useMemo(() => {
-		if (filterMode === "all") return filteredBranches;
-		return filteredBranches.filter((b) => worktreeBranches.has(b.name));
-	}, [filteredBranches, filterMode, worktreeBranches]);
-
-	if (isBranchesError) {
-		return (
-			<span className="text-xs text-destructive">Failed to load branches</span>
-		);
-	}
-
-	return (
-		<Popover
-			open={open}
-			onOpenChange={(v) => {
-				setOpen(v);
-				if (!v) {
-					setBranchSearch("");
-					setFilterMode("all");
-				}
-			}}
-		>
-			<PopoverTrigger asChild>
-				<button
-					type="button"
-					disabled={isBranchesLoading}
-					className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 min-w-0 max-w-full"
-				>
-					<GoGitBranch className="size-3 shrink-0" />
-					{isBranchesLoading ? (
-						<span className="h-2.5 w-14 rounded-sm bg-muted-foreground/15 animate-pulse" />
-					) : (
-						<span className="font-mono truncate">
-							{effectiveBaseBranch || "..."}
-						</span>
-					)}
-					<HiChevronUpDown className="size-3 shrink-0" />
-				</button>
-			</PopoverTrigger>
-			<PopoverContent
-				className="w-64 p-0"
-				align="start"
-				onWheel={(event) => event.stopPropagation()}
-			>
-				<Command shouldFilter={false}>
-					<div className="flex items-center gap-0.5 rounded-md bg-muted/40 p-0.5 mx-2 mt-2">
-						{(["all", "worktrees"] as const).map((value) => {
-							const count =
-								value === "all"
-									? branches.length
-									: branches.filter((b) => worktreeBranches.has(b.name)).length;
-							return (
-								<button
-									key={value}
-									type="button"
-									onClick={() => setFilterMode(value)}
-									className={cn(
-										"flex-1 rounded px-2 py-1 text-xs text-center transition-colors",
-										filterMode === value
-											? "bg-background text-foreground shadow-sm"
-											: "text-muted-foreground hover:text-foreground",
-									)}
-								>
-									{value === "all" ? "All" : "Worktrees"}
-									<span className="ml-1 text-foreground/40">{count}</span>
-								</button>
-							);
-						})}
-					</div>
-					<CommandInput
-						placeholder="Search branches..."
-						value={branchSearch}
-						onValueChange={setBranchSearch}
-					/>
-					<CommandList className="max-h-[200px]">
-						<CommandEmpty>No branches found</CommandEmpty>
-						{displayBranches.map((branch) => (
-							<CommandItem
-								key={branch.name}
-								value={branch.name}
-								onSelect={() => {
-									onSelectBaseBranch(branch.name);
-									setOpen(false);
-								}}
-								className="flex items-center justify-between"
-							>
-								<span className="flex items-center gap-2 truncate">
-									<GoGitBranch className="size-3.5 shrink-0 text-muted-foreground" />
-									<span className="truncate">{branch.name}</span>
-									{branch.name === defaultBranch && (
-										<span className="text-[10px] text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
-											default
-										</span>
-									)}
-								</span>
-								<span className="flex items-center gap-2 shrink-0">
-									{branch.lastCommitDate > 0 && (
-										<span className="text-xs text-muted-foreground">
-											{formatRelativeTime(branch.lastCommitDate)}
-										</span>
-									)}
-									{effectiveBaseBranch === branch.name && (
-										<HiCheck className="size-4 text-primary" />
-									)}
-								</span>
-							</CommandItem>
-						))}
-					</CommandList>
-				</Command>
-			</PopoverContent>
-		</Popover>
-	);
-}
-
 function PromptGroupInner({
 	projectId,
 	selectedProject,
@@ -418,28 +136,12 @@ function PromptGroupInner({
 	} = draft;
 	const runSetupScriptRef = useRef(runSetupScript);
 	runSetupScriptRef.current = runSetupScript;
-	const agentPresetsQuery = electronTrpc.settings.getAgentPresets.useQuery();
-	const agentPresets = agentPresetsQuery.data ?? [];
-	const enabledAgentPresets = useMemo(
-		() => getEnabledAgentConfigs(agentPresets),
-		[agentPresets],
-	);
-	const agentConfigsById = useMemo(
-		() => indexResolvedAgentConfigs(agentPresets),
-		[agentPresets],
-	);
-	const selectableAgentIds = useMemo(
-		() => enabledAgentPresets.map((preset) => preset.id),
-		[enabledAgentPresets],
-	);
-	const { selectedAgent, setSelectedAgent } =
-		useAgentLaunchPreferences<WorkspaceCreateAgent>({
-			agentStorageKey: AGENT_STORAGE_KEY,
-			defaultAgent: "claude",
-			fallbackAgent: "none",
-			validAgents: ["none", ...selectableAgentIds],
-			agentsReady: agentPresetsQuery.isFetched,
-		});
+	const {
+		enabledAgentPresets,
+		selectedAgent,
+		setSelectedAgent,
+		buildLaunchRequest,
+	} = useWorkspaceAgentPreferences();
 	const [issueLinkOpen, setIssueLinkOpen] = useState(false);
 	const [prLinkOpen, setPRLinkOpen] = useState(false);
 	const plusMenuRef = useRef<HTMLDivElement>(null);
@@ -459,52 +161,13 @@ function PromptGroupInner({
 		};
 	}, []);
 
-	const { data: project } = electronTrpc.projects.get.useQuery(
-		{ id: projectId ?? "" },
-		{ enabled: !!projectId },
-	);
 	const {
-		data: localBranchData,
-		isLoading: isLocalBranchesLoading,
-		isError: isBranchesError,
-	} = electronTrpc.projects.getBranchesLocal.useQuery(
-		{ projectId: projectId ?? "" },
-		{ enabled: !!projectId },
-	);
-	const { data: remoteBranchData } = electronTrpc.projects.getBranches.useQuery(
-		{ projectId: projectId ?? "" },
-		{ enabled: !!projectId },
-	);
-	// Show local data immediately (fast, no network), upgrade to remote when available
-	const branchData = remoteBranchData ?? localBranchData;
-	// Only show loading while waiting for the fast local query
-	const isBranchesLoading = isLocalBranchesLoading && !branchData;
-
-	const { data: externalWorktrees = [] } =
-		electronTrpc.workspaces.getExternalWorktrees.useQuery(
-			{ projectId: projectId ?? "" },
-			{ enabled: !!projectId },
-		);
-
-	const { data: trackedWorktrees = [] } =
-		electronTrpc.workspaces.getWorktreesByProject.useQuery(
-			{ projectId: projectId ?? "" },
-			{ enabled: !!projectId },
-		);
-
-	const worktreeBranches = useMemo(() => {
-		const set = new Set<string>();
-		for (const wt of externalWorktrees) set.add(wt.branch);
-		for (const wt of trackedWorktrees) set.add(wt.branch);
-		return set;
-	}, [externalWorktrees, trackedWorktrees]);
-
-	const effectiveBaseBranch = resolveEffectiveWorkspaceBaseBranch({
-		explicitBaseBranch: baseBranch,
-		workspaceBaseBranch: project?.workspaceBaseBranch,
-		defaultBranch: branchData?.defaultBranch,
-		branches: branchData?.branches,
-	});
+		branchData,
+		isBranchesLoading,
+		isBranchesError,
+		worktreeBranches,
+		effectiveBaseBranch,
+	} = useWorkspaceBranchData(projectId, baseBranch);
 
 	const previousProjectIdRef = useRef(projectId);
 
@@ -515,40 +178,6 @@ function PromptGroupInner({
 		previousProjectIdRef.current = projectId;
 		updateDraft({ baseBranch: null });
 	}, [projectId, updateDraft]);
-
-	const buildLaunchRequest = useCallback(
-		(prompt: string, files?: ConvertedFile[]): AgentLaunchRequest | null => {
-			return buildPromptAgentLaunchRequest({
-				workspaceId: "pending-workspace",
-				source: "new-workspace",
-				selectedAgent,
-				prompt,
-				initialFiles: files,
-				taskSlug: firstIssueSlug || undefined,
-				configsById: agentConfigsById,
-			});
-		},
-		[agentConfigsById, firstIssueSlug, selectedAgent],
-	);
-
-	const convertBlobUrlToDataUrl = useCallback(
-		async (url: string): Promise<string> => {
-			const response = await fetch(url);
-			if (!response.ok) {
-				throw new Error(`Failed to fetch attachment: ${response.statusText}`);
-			}
-			const blob = await response.blob();
-			return new Promise<string>((resolve, reject) => {
-				const reader = new FileReader();
-				reader.onloadend = () => resolve(reader.result as string);
-				reader.onerror = () =>
-					reject(new Error("Failed to read attachment data"));
-				reader.onabort = () => reject(new Error("Attachment read was aborted"));
-				reader.readAsDataURL(blob);
-			});
-		},
-		[],
-	);
 
 	const handleCreate = useCallback(async () => {
 		if (!projectId) {
@@ -643,7 +272,9 @@ function PromptGroupInner({
 			}
 		}
 
-		let convertedFiles: ConvertedFile[] | undefined;
+		let convertedFiles:
+			| { data: string; mediaType: string; filename?: string }[]
+			| undefined;
 		if (attachments.files.length > 0) {
 			try {
 				convertedFiles = await Promise.all(
@@ -664,7 +295,11 @@ function PromptGroupInner({
 
 		let launchRequest: AgentLaunchRequest | null = null;
 		try {
-			launchRequest = buildLaunchRequest(trimmedPrompt, convertedFiles);
+			launchRequest = buildLaunchRequest(
+				trimmedPrompt,
+				convertedFiles,
+				firstIssueSlug ?? undefined,
+			);
 		} catch (error) {
 			setPendingWorkspace(null);
 			toast.error(
@@ -735,9 +370,9 @@ function PromptGroupInner({
 		branchName,
 		branchNameEdited,
 		buildLaunchRequest,
-		convertBlobUrlToDataUrl,
 		createFromPr,
 		createWorkspace,
+		firstIssueSlug,
 		generateBranchNameMutation,
 		isGeneratingBranchName,
 		linkedPR,

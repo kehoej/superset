@@ -92,6 +92,7 @@ interface HandleExistingWorktreeParams {
 	prInfo: PullRequestInfo;
 	localBranchName: string;
 	workspaceName: string;
+	nameOverride?: string;
 }
 
 function handleExistingWorktree({
@@ -100,6 +101,7 @@ function handleExistingWorktree({
 	prInfo,
 	localBranchName,
 	workspaceName,
+	nameOverride,
 }: HandleExistingWorktreeParams): PrWorkspaceResult {
 	const existingWorkspace = localDb
 		.select()
@@ -131,7 +133,7 @@ function handleExistingWorktree({
 		projectId: project.id,
 		worktreeId: existingWorktree.id,
 		branch: localBranchName,
-		name: workspaceName,
+		name: nameOverride || workspaceName,
 	});
 
 	activateProject(project);
@@ -166,6 +168,8 @@ interface HandleNewWorktreeParams {
 	prInfo: PullRequestInfo;
 	localBranchName: string;
 	workspaceName: string;
+	worktreePathOverride?: string;
+	nameOverride?: string;
 }
 
 async function getKnownBranchesSafe(
@@ -188,6 +192,8 @@ async function handleNewWorktree({
 	prInfo,
 	localBranchName,
 	workspaceName,
+	worktreePathOverride,
+	nameOverride,
 }: HandleNewWorktreeParams): Promise<PrWorkspaceResult> {
 	const existingWorktreePath = await getBranchWorktreePath({
 		mainRepoPath: project.mainRepoPath,
@@ -199,7 +205,8 @@ async function handleNewWorktree({
 		);
 	}
 
-	const worktreePath = resolveWorktreePath(project, localBranchName);
+	const worktreePath =
+		worktreePathOverride || resolveWorktreePath(project, localBranchName);
 
 	await createWorktreeFromPr({
 		mainRepoPath: project.mainRepoPath,
@@ -231,7 +238,7 @@ async function handleNewWorktree({
 		projectId: project.id,
 		worktreeId: worktree.id,
 		branch: localBranchName,
-		name: workspaceName,
+		name: nameOverride || workspaceName,
 	});
 
 	activateProject(project);
@@ -294,6 +301,7 @@ export const createCreateProcedures = () => {
 					baseBranch: z.string().optional(),
 					useExistingBranch: z.boolean().optional(),
 					applyPrefix: z.boolean().optional().default(true),
+					worktreePath: z.string().optional(),
 				}),
 			)
 			.mutation(async ({ input }) => {
@@ -430,7 +438,20 @@ export const createCreateProcedures = () => {
 					}
 				}
 
-				const worktreePath = resolveWorktreePath(project, branch);
+				if (input.worktreePath) {
+					const { isAbsolute } = await import("node:path");
+					if (!isAbsolute(input.worktreePath)) {
+						throw new Error("Custom worktree path must be an absolute path");
+					}
+					if (input.worktreePath.startsWith(project.mainRepoPath)) {
+						throw new Error(
+							"Custom worktree path cannot be inside the main repository",
+						);
+					}
+				}
+
+				const worktreePath =
+					input.worktreePath || resolveWorktreePath(project, branch);
 
 				const targetBranch = resolveWorkspaceBaseBranch({
 					explicitBaseBranch: input.baseBranch,
@@ -901,6 +922,8 @@ export const createCreateProcedures = () => {
 				z.object({
 					projectId: z.string(),
 					prUrl: z.string(),
+					name: z.string().optional(),
+					worktreePath: z.string().optional(),
 				}),
 			)
 			.mutation(async ({ input }) => {
@@ -943,6 +966,7 @@ export const createCreateProcedures = () => {
 						prInfo,
 						localBranchName,
 						workspaceName,
+						nameOverride: input.name,
 					});
 				}
 
@@ -951,6 +975,8 @@ export const createCreateProcedures = () => {
 					prInfo,
 					localBranchName,
 					workspaceName,
+					worktreePathOverride: input.worktreePath,
+					nameOverride: input.name,
 				});
 			}),
 		importAllWorktrees: publicProcedure
@@ -1080,6 +1106,23 @@ export const createCreateProcedures = () => {
 				}
 
 				return { imported };
+			}),
+
+		previewWorktreePath: publicProcedure
+			.input(
+				z.object({
+					projectId: z.string(),
+					branchName: z.string().optional(),
+				}),
+			)
+			.query(({ input }) => {
+				const project = getProject(input.projectId);
+				if (!project) {
+					throw new Error(`Project ${input.projectId} not found`);
+				}
+				return {
+					path: resolveWorktreePath(project, input.branchName || "new-branch"),
+				};
 			}),
 	});
 };

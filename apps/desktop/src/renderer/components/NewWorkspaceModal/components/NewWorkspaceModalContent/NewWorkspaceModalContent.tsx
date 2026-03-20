@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { electronTrpc } from "renderer/lib/electron-trpc";
 import { useNewWorkspaceModalDraft } from "../../NewWorkspaceModalDraftContext";
+import { AdvancedWorkspaceForm } from "../AdvancedWorkspaceForm";
 import { PromptGroup } from "../PromptGroup";
 
 interface NewWorkspaceModalContentProps {
@@ -79,18 +80,26 @@ export function NewWorkspaceModalContent({
 		(project) => project.id === draft.selectedProjectId,
 	);
 
+	const filteredProjects = recentProjects.filter((project) =>
+		Boolean(project.id),
+	);
+	const commonProps = {
+		projectId: draft.selectedProjectId,
+		selectedProject,
+		recentProjects: filteredProjects,
+		onSelectProject: (selectedProjectId: string) =>
+			updateDraft({ selectedProjectId }),
+		onImportRepo,
+		onNewProject,
+	};
+
 	return (
 		<div className="flex-1 overflow-y-auto">
-			<PromptGroup
-				projectId={draft.selectedProjectId}
-				selectedProject={selectedProject}
-				recentProjects={recentProjects.filter((project) => Boolean(project.id))}
-				onSelectProject={(selectedProjectId) =>
-					updateDraft({ selectedProjectId })
-				}
-				onImportRepo={onImportRepo}
-				onNewProject={onNewProject}
-			/>
+			{draft.mode === "advanced" ? (
+				<AdvancedWorkspaceForm {...commonProps} />
+			) : (
+				<PromptGroup {...commonProps} />
+			)}
 		</div>
 	);
 }

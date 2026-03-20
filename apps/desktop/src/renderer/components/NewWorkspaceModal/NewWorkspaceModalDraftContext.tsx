@@ -24,7 +24,10 @@ export type LinkedPR = {
 	state: string;
 };
 
+export type NewWorkspaceMode = "quick" | "advanced";
+
 export interface NewWorkspaceModalDraft {
+	mode: NewWorkspaceMode;
 	selectedProjectId: string | null;
 	prompt: string;
 	baseBranch: string | null;
@@ -35,6 +38,8 @@ export interface NewWorkspaceModalDraft {
 	branchNameEdited: boolean;
 	linkedIssues: LinkedIssue[];
 	linkedPR: LinkedPR | null;
+	customWorktreePath: string | null;
+	rememberWorktreePath: boolean;
 }
 
 interface NewWorkspaceModalDraftState extends NewWorkspaceModalDraft {
@@ -43,6 +48,7 @@ interface NewWorkspaceModalDraftState extends NewWorkspaceModalDraft {
 }
 
 const initialDraft: NewWorkspaceModalDraft = {
+	mode: "quick",
 	selectedProjectId: null,
 	prompt: "",
 	baseBranch: null,
@@ -53,6 +59,8 @@ const initialDraft: NewWorkspaceModalDraft = {
 	branchNameEdited: false,
 	linkedIssues: [],
 	linkedPR: null,
+	customWorktreePath: null,
+	rememberWorktreePath: false,
 };
 
 function buildInitialDraftState(): NewWorkspaceModalDraftState {
@@ -114,6 +122,7 @@ export function NewWorkspaceModalDraftProvider({
 	const resetDraft = useCallback(() => {
 		setState((state) => ({
 			...initialDraft,
+			mode: state.mode, // mode is sticky across resets
 			draftVersion: state.draftVersion + 1,
 			resetKey: state.resetKey + 1,
 		}));
@@ -125,6 +134,7 @@ export function NewWorkspaceModalDraftProvider({
 				? state
 				: {
 						...initialDraft,
+						mode: state.mode, // mode is sticky across resets
 						draftVersion: state.draftVersion + 1,
 						resetKey: state.resetKey + 1,
 					},
@@ -158,6 +168,7 @@ export function NewWorkspaceModalDraftProvider({
 	const value = useMemo<NewWorkspaceModalDraftContextValue>(
 		() => ({
 			draft: {
+				mode: state.mode,
 				selectedProjectId: state.selectedProjectId,
 				prompt: state.prompt,
 				baseBranch: state.baseBranch,
@@ -168,6 +179,8 @@ export function NewWorkspaceModalDraftProvider({
 				branchNameEdited: state.branchNameEdited,
 				linkedIssues: state.linkedIssues,
 				linkedPR: state.linkedPR,
+				customWorktreePath: state.customWorktreePath,
+				rememberWorktreePath: state.rememberWorktreePath,
 			},
 			draftVersion: state.draftVersion,
 			resetKey: state.resetKey,
