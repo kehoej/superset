@@ -1,0 +1,1 @@
+export { LinkedResourcePills } from "./LinkedResourcePills";

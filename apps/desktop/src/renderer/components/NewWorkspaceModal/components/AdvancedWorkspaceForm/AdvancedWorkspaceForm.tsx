@@ -1,12 +1,8 @@
-import type { AgentLaunchRequest } from "@superset/shared/agent-launch";
 import {
 	PromptInput,
-	PromptInputAttachment,
-	PromptInputAttachments,
 	PromptInputFooter,
 	PromptInputTextarea,
 	PromptInputTools,
-	usePromptInputAttachments,
 	useProviderAttachments,
 } from "@superset/ui/ai-elements/prompt-input";
 import { Button } from "@superset/ui/button";
@@ -16,47 +12,40 @@ import {
 	CollapsibleContent,
 	CollapsibleTrigger,
 } from "@superset/ui/collapsible";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuTrigger,
-} from "@superset/ui/dropdown-menu";
 import { Input } from "@superset/ui/input";
 import { Label } from "@superset/ui/label";
 import { RadioGroup, RadioGroupItem } from "@superset/ui/radio-group";
 import { toast } from "@superset/ui/sonner";
 import { Switch } from "@superset/ui/switch";
 import { cn } from "@superset/ui/utils";
-import { AnimatePresence, motion } from "framer-motion";
 import {
 	ChevronRightIcon,
 	FolderOpenIcon,
 	Loader2Icon,
-	PaperclipIcon,
 	PlusIcon,
 } from "lucide-react";
-import { forwardRef, useCallback, useRef, useState } from "react";
-import { LuGitPullRequest } from "react-icons/lu";
-import { SiLinear } from "react-icons/si";
+import { useCallback, useRef, useState } from "react";
 import { AgentSelect } from "renderer/components/AgentSelect";
-import { LinkedIssuePill } from "renderer/components/Chat/ChatInterface/components/ChatInputFooter/components/LinkedIssuePill";
 import { IssueLinkCommand } from "renderer/components/Chat/ChatInterface/components/IssueLinkCommand";
 import { electronTrpc } from "renderer/lib/electron-trpc";
 import { useHotkeysStore } from "renderer/stores/hotkeys/store";
-import { useSetPendingWorkspace } from "renderer/stores/new-workspace-modal";
 import { sanitizeBranchNameWithMaxLength } from "shared/utils/branch";
+import { useLinkedResources } from "../../hooks/useLinkedResources";
 import { useWorkspaceBranchData } from "../../hooks/useWorkspaceBranchData";
 import {
-	convertBlobUrlToDataUrl,
 	useWorkspaceAgentPreferences,
 	type WorkspaceCreateAgent,
 } from "../../hooks/useWorkspaceCreate";
-import type { LinkedPR } from "../../NewWorkspaceModalDraftContext";
+import {
+	convertAttachments,
+	prepareLaunchRequest,
+	useWorkspaceSubmit,
+} from "../../hooks/useWorkspaceSubmit";
 import { useNewWorkspaceModalDraft } from "../../NewWorkspaceModalDraftContext";
 import { BaseBranchPickerInline } from "../BaseBranchPickerInline";
+import { LinkedResourcePills } from "../LinkedResourcePills";
+import { PlusMenu } from "../PlusMenu";
 import { type ProjectOption, ProjectPickerPill } from "../ProjectPickerPill";
-import { LinkedPRPill } from "../PromptGroup/components/LinkedPRPill";
 import { PRLinkCommand } from "../PromptGroup/components/PRLinkCommand";
 
 interface AdvancedWorkspaceFormProps {
@@ -67,39 +56,6 @@ interface AdvancedWorkspaceFormProps {
 	onImportRepo: () => void;
 	onNewProject: () => void;
 }
-
-const PlusMenu = forwardRef<
-	HTMLDivElement,
-	{ onOpenIssueLink: () => void; onOpenPRLink: () => void }
->(function PlusMenu({ onOpenIssueLink, onOpenPRLink }, ref) {
-	const attachments = usePromptInputAttachments();
-
-	return (
-		<div ref={ref}>
-			<DropdownMenu>
-				<DropdownMenuTrigger asChild>
-					<Button variant="ghost" size="icon-sm" className="size-6">
-						<PlusIcon className="size-3.5" />
-					</Button>
-				</DropdownMenuTrigger>
-				<DropdownMenuContent side="top" align="end" className="w-52">
-					<DropdownMenuItem onSelect={() => attachments.openFileDialog()}>
-						<PaperclipIcon className="size-4" />
-						Add attachment
-					</DropdownMenuItem>
-					<DropdownMenuItem onSelect={onOpenIssueLink}>
-						<SiLinear className="size-4" />
-						Link issue
-					</DropdownMenuItem>
-					<DropdownMenuItem onSelect={onOpenPRLink}>
-						<LuGitPullRequest className="size-4" />
-						Link pull request
-					</DropdownMenuItem>
-				</DropdownMenuContent>
-			</DropdownMenu>
-		</div>
-	);
-});
 
 function SectionHeader({ children }: { children: React.ReactNode }) {
 	return (
@@ -122,16 +78,8 @@ export function AdvancedWorkspaceForm({
 }: AdvancedWorkspaceFormProps) {
 	const platform = useHotkeysStore((state) => state.platform);
 	const modKey = platform === "darwin" ? "⌘" : "Ctrl";
-	const {
-		closeModal,
-		createWorkspace,
-		createFromPr,
-		draft,
-		runAsyncAction,
-		updateDraft,
-	} = useNewWorkspaceModalDraft();
+	const { closeModal, draft, updateDraft } = useNewWorkspaceModalDraft();
 	const attachments = useProviderAttachments();
-	const setPendingWorkspace = useSetPendingWorkspace();
 	const {
 		baseBranch,
 		prompt,
@@ -153,6 +101,9 @@ export function AdvancedWorkspaceForm({
 		buildLaunchRequest,
 	} = useWorkspaceAgentPreferences();
 
+	const { submitFromPR, submitCreate, isPending, setPendingWorkspace } =
+		useWorkspaceSubmit();
+
 	const {
 		branchData,
 		isBranchesLoading,
@@ -160,6 +111,9 @@ export function AdvancedWorkspaceForm({
 		worktreeBranches,
 		effectiveBaseBranch,
 	} = useWorkspaceBranchData(projectId, baseBranch);
+
+	const { addLinkedIssue, removeLinkedIssue, setLinkedPR, removeLinkedPR } =
+		useLinkedResources(linkedIssues, linkedPR, updateDraft);
 
 	const [branchMode, setBranchMode] = useState<"new" | "existing">("new");
 	const [issueLinkOpen, setIssueLinkOpen] = useState(false);
@@ -169,7 +123,6 @@ export function AdvancedWorkspaceForm({
 	const trimmedPrompt = prompt.trim();
 	const firstIssueSlug = linkedIssues[0]?.slug ?? null;
 
-	// Worktree path preview
 	const { data: worktreePathPreview } =
 		electronTrpc.workspaces.previewWorktreePath.useQuery(
 			{ projectId: projectId ?? "", branchName: branchName || undefined },
@@ -197,10 +150,7 @@ export function AdvancedWorkspaceForm({
 			toast.error("Select a project first");
 			return;
 		}
-
-		if (createWorkspace.isPending || createFromPr.isPending) {
-			return;
-		}
+		if (isPending) return;
 
 		const displayName =
 			workspaceName.trim() || branchName.trim() || "New workspace";
@@ -211,31 +161,21 @@ export function AdvancedWorkspaceForm({
 			isGeneratingBranchName: false,
 		});
 
-		// Convert attachments
-		let convertedFiles:
-			| { data: string; mediaType: string; filename?: string }[]
-			| undefined;
-		if (attachments.files.length > 0) {
-			try {
-				convertedFiles = await Promise.all(
-					attachments.files.map(async (file) => ({
-						data: await convertBlobUrlToDataUrl(file.url),
-						mediaType: file.mediaType,
-						filename: file.filename,
-					})),
-				);
-			} catch (err) {
-				setPendingWorkspace(null);
-				toast.error(
-					err instanceof Error ? err.message : "Failed to process attachments",
-				);
-				return;
-			}
+		let convertedFiles: Awaited<ReturnType<typeof convertAttachments>>;
+		try {
+			convertedFiles = await convertAttachments(attachments.files);
+		} catch (err) {
+			setPendingWorkspace(null);
+			toast.error(
+				err instanceof Error ? err.message : "Failed to process attachments",
+			);
+			return;
 		}
 
-		let launchRequest: AgentLaunchRequest | null = null;
+		let launchRequest: ReturnType<typeof prepareLaunchRequest>;
 		try {
-			launchRequest = buildLaunchRequest(
+			launchRequest = prepareLaunchRequest(
+				buildLaunchRequest,
 				trimmedPrompt,
 				convertedFiles,
 				firstIssueSlug ?? undefined,
@@ -253,59 +193,31 @@ export function AdvancedWorkspaceForm({
 		const resolvedWorktreePath = customWorktreePath || undefined;
 
 		if (linkedPR) {
-			void runAsyncAction(
-				createFromPr.mutateAsyncWithSetup(
-					{
-						projectId,
-						prUrl: linkedPR.url,
-						name: workspaceName.trim() || undefined,
-						worktreePath: resolvedWorktreePath,
-					},
-					launchRequest ?? undefined,
-				),
-				{
-					loading: `Creating workspace from PR #${linkedPR.prNumber}...`,
-					success: "Workspace created from PR",
-					error: (err) =>
-						err instanceof Error
-							? err.message
-							: "Failed to create workspace from PR",
-				},
-			).finally(() => {
-				setPendingWorkspace(null);
+			submitFromPR({
+				projectId,
+				linkedPR,
+				workspaceName: workspaceName.trim() || undefined,
+				worktreePath: resolvedWorktreePath,
+				launchRequest,
 			});
 			return;
 		}
 
-		void runAsyncAction(
-			createWorkspace.mutateAsyncWithPendingSetup(
-				{
-					projectId,
-					name: workspaceName.trim() || undefined,
-					prompt: trimmedPrompt || undefined,
-					branchName: branchName.trim()
-						? sanitizeBranchNameWithMaxLength(branchName.trim(), undefined, {
-								preserveCase: true,
-							})
-						: undefined,
-					baseBranch: baseBranch || undefined,
-					useExistingBranch: branchMode === "existing" || undefined,
-					worktreePath: resolvedWorktreePath,
-				},
-				{
-					agentLaunchRequest: launchRequest ?? undefined,
-					resolveInitialCommands: (commands) =>
-						runSetupScriptRef.current ? commands : null,
-				},
-			),
-			{
-				loading: "Creating workspace...",
-				success: "Workspace created",
-				error: (err) =>
-					err instanceof Error ? err.message : "Failed to create workspace",
-			},
-		).finally(() => {
-			setPendingWorkspace(null);
+		submitCreate({
+			projectId,
+			workspaceName: workspaceName.trim() || undefined,
+			prompt: trimmedPrompt || undefined,
+			branchName: branchName.trim()
+				? sanitizeBranchNameWithMaxLength(branchName.trim(), undefined, {
+						preserveCase: true,
+					})
+				: undefined,
+			baseBranch: baseBranch || undefined,
+			useExistingBranch: branchMode === "existing" || undefined,
+			worktreePath: resolvedWorktreePath,
+			launchRequest,
+			resolveInitialCommands: (commands) =>
+				runSetupScriptRef.current ? commands : null,
 		});
 	}, [
 		attachments.files,
@@ -313,39 +225,20 @@ export function AdvancedWorkspaceForm({
 		branchMode,
 		branchName,
 		buildLaunchRequest,
-		createFromPr,
-		createWorkspace,
 		customWorktreePath,
 		firstIssueSlug,
+		isPending,
 		linkedPR,
 		projectId,
-		runAsyncAction,
 		setPendingWorkspace,
+		submitCreate,
+		submitFromPR,
 		trimmedPrompt,
 		workspaceName,
 	]);
 
 	const handleBaseBranchSelect = (selectedBaseBranch: string) => {
 		updateDraft({ baseBranch: selectedBaseBranch });
-	};
-
-	const addLinkedIssue = (slug: string, title: string) => {
-		if (linkedIssues.some((issue) => issue.slug === slug)) return;
-		updateDraft({ linkedIssues: [...linkedIssues, { slug, title }] });
-	};
-
-	const removeLinkedIssue = (slug: string) => {
-		updateDraft({
-			linkedIssues: linkedIssues.filter((issue) => issue.slug !== slug),
-		});
-	};
-
-	const setLinkedPR = (pr: LinkedPR) => {
-		updateDraft({ linkedPR: pr });
-	};
-
-	const removeLinkedPR = () => {
-		updateDraft({ linkedPR: null });
 	};
 
 	const worktreeLocationMode = customWorktreePath ? "custom" : "default";
@@ -643,48 +536,14 @@ export function AdvancedWorkspaceForm({
 											maxFileSize={10 * 1024 * 1024}
 											className="[&>[data-slot=input-group]]:rounded-lg [&>[data-slot=input-group]]:border-[0.5px] [&>[data-slot=input-group]]:shadow-none [&>[data-slot=input-group]]:bg-foreground/[0.02]"
 										>
-											{(linkedPR ||
-												linkedIssues.length > 0 ||
-												attachments.files.length > 0) && (
-												<div className="flex flex-wrap items-start gap-2 px-3 pt-2 self-stretch">
-													<AnimatePresence initial={false}>
-														{linkedPR && (
-															<motion.div
-																key="linked-pr"
-																initial={{ opacity: 0, scale: 0.8 }}
-																animate={{ opacity: 1, scale: 1 }}
-																exit={{ opacity: 0, scale: 0.8 }}
-																transition={{ duration: 0.15 }}
-															>
-																<LinkedPRPill
-																	prNumber={linkedPR.prNumber}
-																	title={linkedPR.title}
-																	state={linkedPR.state}
-																	onRemove={removeLinkedPR}
-																/>
-															</motion.div>
-														)}
-														{linkedIssues.map((issue) => (
-															<motion.div
-																key={issue.slug}
-																initial={{ opacity: 0, scale: 0.8 }}
-																animate={{ opacity: 1, scale: 1 }}
-																exit={{ opacity: 0, scale: 0.8 }}
-																transition={{ duration: 0.15 }}
-															>
-																<LinkedIssuePill
-																	slug={issue.slug}
-																	title={issue.title}
-																	onRemove={() => removeLinkedIssue(issue.slug)}
-																/>
-															</motion.div>
-														))}
-													</AnimatePresence>
-													<PromptInputAttachments>
-														{(file) => <PromptInputAttachment data={file} />}
-													</PromptInputAttachments>
-												</div>
-											)}
+											<LinkedResourcePills
+												linkedPR={linkedPR}
+												linkedIssues={linkedIssues}
+												hasAttachments={attachments.files.length > 0}
+												onRemovePR={removeLinkedPR}
+												onRemoveIssue={removeLinkedIssue}
+												className="flex flex-wrap items-start gap-2 px-3 pt-2 self-stretch"
+											/>
 											<PromptInputTextarea
 												placeholder="What should the agent do?"
 												className="min-h-8 text-sm"
@@ -698,10 +557,21 @@ export function AdvancedWorkspaceForm({
 												<PlusMenu
 													ref={plusMenuRef}
 													onOpenIssueLink={() =>
-														requestAnimationFrame(() => setIssueLinkOpen(true))
+														requestAnimationFrame(() =>
+															setIssueLinkOpen(true),
+														)
 													}
 													onOpenPRLink={() =>
 														requestAnimationFrame(() => setPRLinkOpen(true))
+													}
+													trigger={
+														<Button
+															variant="ghost"
+															size="icon-sm"
+															className="size-6"
+														>
+															<PlusIcon className="size-3.5" />
+														</Button>
 													}
 												/>
 												<IssueLinkCommand
@@ -746,9 +616,9 @@ export function AdvancedWorkspaceForm({
 						size="sm"
 						className="h-7 text-xs"
 						onClick={() => void handleCreate()}
-						disabled={createWorkspace.isPending || createFromPr.isPending}
+						disabled={isPending}
 					>
-						{createWorkspace.isPending || createFromPr.isPending ? (
+						{isPending ? (
 							<Loader2Icon className="size-3 animate-spin mr-1" />
 						) : null}
 						Create

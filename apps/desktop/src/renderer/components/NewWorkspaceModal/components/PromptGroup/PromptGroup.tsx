@@ -1,56 +1,43 @@
-import type { AgentLaunchRequest } from "@superset/shared/agent-launch";
 import {
 	PromptInput,
-	PromptInputAttachment,
-	PromptInputAttachments,
 	PromptInputButton,
 	PromptInputFooter,
 	PromptInputSubmit,
 	PromptInputTextarea,
 	PromptInputTools,
-	usePromptInputAttachments,
 	useProviderAttachments,
 } from "@superset/ui/ai-elements/prompt-input";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuTrigger,
-} from "@superset/ui/dropdown-menu";
 import { Input } from "@superset/ui/input";
 import { toast } from "@superset/ui/sonner";
 import { cn } from "@superset/ui/utils";
 import { AnimatePresence, motion } from "framer-motion";
-import {
-	ArrowUpIcon,
-	Loader2Icon,
-	PaperclipIcon,
-	PlusIcon,
-} from "lucide-react";
-import { forwardRef, useCallback, useEffect, useRef, useState } from "react";
+import { ArrowUpIcon, Loader2Icon, PlusIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LuGitPullRequest } from "react-icons/lu";
-import { SiLinear } from "react-icons/si";
 import { AgentSelect } from "renderer/components/AgentSelect";
-import { LinkedIssuePill } from "renderer/components/Chat/ChatInterface/components/ChatInputFooter/components/LinkedIssuePill";
 import { IssueLinkCommand } from "renderer/components/Chat/ChatInterface/components/IssueLinkCommand";
 import { electronTrpc } from "renderer/lib/electron-trpc";
 import { useHotkeysStore } from "renderer/stores/hotkeys/store";
 import {
 	useSetIsGeneratingBranchName,
-	useSetPendingWorkspace,
 } from "renderer/stores/new-workspace-modal";
 import { sanitizeBranchNameWithMaxLength } from "shared/utils/branch";
+import { useLinkedResources } from "../../hooks/useLinkedResources";
 import { useWorkspaceBranchData } from "../../hooks/useWorkspaceBranchData";
 import {
-	convertBlobUrlToDataUrl,
 	useWorkspaceAgentPreferences,
 	type WorkspaceCreateAgent,
 } from "../../hooks/useWorkspaceCreate";
-import type { LinkedPR } from "../../NewWorkspaceModalDraftContext";
+import {
+	convertAttachments,
+	prepareLaunchRequest,
+	useWorkspaceSubmit,
+} from "../../hooks/useWorkspaceSubmit";
 import { useNewWorkspaceModalDraft } from "../../NewWorkspaceModalDraftContext";
 import { BaseBranchPickerInline } from "../BaseBranchPickerInline";
+import { LinkedResourcePills } from "../LinkedResourcePills";
+import { PlusMenu } from "../PlusMenu";
 import { type ProjectOption, ProjectPickerPill } from "../ProjectPickerPill";
-import { LinkedPRPill } from "./components/LinkedPRPill";
 import { PRLinkCommand } from "./components/PRLinkCommand";
 
 const PILL_BUTTON_CLASS =
@@ -69,39 +56,6 @@ export function PromptGroup(props: PromptGroupProps) {
 	return <PromptGroupInner {...props} />;
 }
 
-const PlusMenu = forwardRef<
-	HTMLDivElement,
-	{ onOpenIssueLink: () => void; onOpenPRLink: () => void }
->(function PlusMenu({ onOpenIssueLink, onOpenPRLink }, ref) {
-	const attachments = usePromptInputAttachments();
-
-	return (
-		<div ref={ref}>
-			<DropdownMenu>
-				<DropdownMenuTrigger asChild>
-					<PromptInputButton className={`${PILL_BUTTON_CLASS} w-[22px]`}>
-						<PlusIcon className="size-3.5" />
-					</PromptInputButton>
-				</DropdownMenuTrigger>
-				<DropdownMenuContent side="top" align="end" className="w-52">
-					<DropdownMenuItem onSelect={() => attachments.openFileDialog()}>
-						<PaperclipIcon className="size-4" />
-						Add attachment
-					</DropdownMenuItem>
-					<DropdownMenuItem onSelect={onOpenIssueLink}>
-						<SiLinear className="size-4" />
-						Link issue
-					</DropdownMenuItem>
-					<DropdownMenuItem onSelect={onOpenPRLink}>
-						<LuGitPullRequest className="size-4" />
-						Link pull request
-					</DropdownMenuItem>
-				</DropdownMenuContent>
-			</DropdownMenu>
-		</div>
-	);
-});
-
 function PromptGroupInner({
 	projectId,
 	selectedProject,
@@ -112,16 +66,8 @@ function PromptGroupInner({
 }: PromptGroupProps) {
 	const platform = useHotkeysStore((state) => state.platform);
 	const modKey = platform === "darwin" ? "⌘" : "Ctrl";
-	const {
-		closeModal,
-		createWorkspace,
-		createFromPr,
-		draft,
-		runAsyncAction,
-		updateDraft,
-	} = useNewWorkspaceModalDraft();
+	const { closeModal, draft, updateDraft } = useNewWorkspaceModalDraft();
 	const attachments = useProviderAttachments();
-	const setPendingWorkspace = useSetPendingWorkspace();
 	const setIsGeneratingBranchNameGlobal = useSetIsGeneratingBranchName();
 	const {
 		baseBranch,
@@ -142,6 +88,11 @@ function PromptGroupInner({
 		setSelectedAgent,
 		buildLaunchRequest,
 	} = useWorkspaceAgentPreferences();
+	const { submitFromPR, submitCreate, isPending, setPendingWorkspace } =
+		useWorkspaceSubmit();
+	const { addLinkedIssue, removeLinkedIssue, setLinkedPR, removeLinkedPR } =
+		useLinkedResources(linkedIssues, linkedPR, updateDraft);
+
 	const [issueLinkOpen, setIssueLinkOpen] = useState(false);
 	const [prLinkOpen, setPRLinkOpen] = useState(false);
 	const plusMenuRef = useRef<HTMLDivElement>(null);
@@ -185,17 +136,14 @@ function PromptGroupInner({
 			return;
 		}
 
-		// Prevent re-entry while generation/creation is in flight
 		if (
 			isGeneratingBranchName ||
 			generateBranchNameMutation.isPending ||
-			createWorkspace.isPending ||
-			createFromPr.isPending
+			isPending
 		) {
 			return;
 		}
 
-		// Set pending workspace immediately for suspense UI
 		const displayName =
 			workspaceNameEdited && workspaceName.trim()
 				? workspaceName.trim()
@@ -216,8 +164,7 @@ function PromptGroupInner({
 			setIsGeneratingBranchName(true);
 			let timeoutId: NodeJS.Timeout | null = null;
 			try {
-				// Add timeout to prevent hanging indefinitely
-				const AI_GENERATION_TIMEOUT_MS = 30000; // 30 seconds
+				const AI_GENERATION_TIMEOUT_MS = 30000;
 				const timeoutPromise = new Promise<never>((_, reject) => {
 					timeoutId = setTimeout(
 						() => reject(new Error("AI generation timeout")),
@@ -233,14 +180,11 @@ function PromptGroupInner({
 					timeoutPromise,
 				]);
 
-				// Clear timeout on successful completion
 				if (timeoutId) clearTimeout(timeoutId);
 				aiBranchName = result.branchName;
 			} catch (error) {
-				// Clear timeout on error
 				if (timeoutId) clearTimeout(timeoutId);
 
-				// Distinguish error types for better user feedback
 				const errorMessage =
 					error instanceof Error ? error.message : String(error);
 				if (errorMessage.includes("timeout")) {
@@ -256,46 +200,34 @@ function PromptGroupInner({
 						"AI authentication failed. Please check your AI settings.",
 					);
 					setPendingWorkspace(null);
-					return; // Don't continue with workspace creation on auth errors
+					return;
 				} else {
 					console.warn("[PromptGroup] AI generation failed:", error);
 					toast.info("Using random branch name (AI generation unavailable)");
 				}
-				// Continue with workspace creation - backend will use random name
 			} finally {
-				// Always clear global state to prevent stuck "Generating..." in sidebar
 				setIsGeneratingBranchNameGlobal(false);
-				// Only update local state if component is still mounted
 				if (isMountedRef.current) {
 					setIsGeneratingBranchName(false);
 				}
 			}
 		}
 
-		let convertedFiles:
-			| { data: string; mediaType: string; filename?: string }[]
-			| undefined;
-		if (attachments.files.length > 0) {
-			try {
-				convertedFiles = await Promise.all(
-					attachments.files.map(async (file) => ({
-						data: await convertBlobUrlToDataUrl(file.url),
-						mediaType: file.mediaType,
-						filename: file.filename,
-					})),
-				);
-			} catch (err) {
-				setPendingWorkspace(null);
-				toast.error(
-					err instanceof Error ? err.message : "Failed to process attachments",
-				);
-				return;
-			}
+		let convertedFiles: Awaited<ReturnType<typeof convertAttachments>>;
+		try {
+			convertedFiles = await convertAttachments(attachments.files);
+		} catch (err) {
+			setPendingWorkspace(null);
+			toast.error(
+				err instanceof Error ? err.message : "Failed to process attachments",
+			);
+			return;
 		}
 
-		let launchRequest: AgentLaunchRequest | null = null;
+		let launchRequest: ReturnType<typeof prepareLaunchRequest>;
 		try {
-			launchRequest = buildLaunchRequest(
+			launchRequest = prepareLaunchRequest(
+				buildLaunchRequest,
 				trimmedPrompt,
 				convertedFiles,
 				firstIssueSlug ?? undefined,
@@ -311,58 +243,34 @@ function PromptGroupInner({
 		}
 
 		if (linkedPR) {
-			void runAsyncAction(
-				createFromPr.mutateAsyncWithSetup(
-					{ projectId, prUrl: linkedPR.url },
-					launchRequest ?? undefined,
-				),
-				{
-					loading: `Creating workspace from PR #${linkedPR.prNumber}...`,
-					success: "Workspace created from PR",
-					error: (err) =>
-						err instanceof Error
-							? err.message
-							: "Failed to create workspace from PR",
-				},
-			).finally(() => {
-				setPendingWorkspace(null);
+			submitFromPR({
+				projectId,
+				linkedPR,
+				launchRequest,
 			});
 			return;
 		}
 
-		void runAsyncAction(
-			createWorkspace.mutateAsyncWithPendingSetup(
-				{
-					projectId,
-					name:
-						workspaceNameEdited && workspaceName.trim()
-							? workspaceName.trim()
-							: undefined,
-					prompt: trimmedPrompt || undefined,
-					branchName:
-						(branchNameEdited && branchName.trim()
-							? sanitizeBranchNameWithMaxLength(branchName.trim(), undefined, {
-									preserveCase: true,
-								})
-							: aiBranchName) || undefined,
-					baseBranch: baseBranch || undefined,
-				},
-				{
-					agentLaunchRequest: launchRequest ?? undefined,
-					resolveInitialCommands: (commands) =>
-						runSetupScriptRef.current ? commands : null,
-				},
-			),
-			{
-				loading: isGeneratingBranchName
-					? "Generating branch name..."
-					: "Creating workspace...",
-				success: "Workspace created",
-				error: (err) =>
-					err instanceof Error ? err.message : "Failed to create workspace",
-			},
-		).finally(() => {
-			setPendingWorkspace(null);
+		submitCreate({
+			projectId,
+			workspaceName:
+				workspaceNameEdited && workspaceName.trim()
+					? workspaceName.trim()
+					: undefined,
+			prompt: trimmedPrompt || undefined,
+			branchName:
+				(branchNameEdited && branchName.trim()
+					? sanitizeBranchNameWithMaxLength(branchName.trim(), undefined, {
+							preserveCase: true,
+						})
+					: aiBranchName) || undefined,
+			baseBranch: baseBranch || undefined,
+			launchRequest,
+			resolveInitialCommands: (commands) =>
+				runSetupScriptRef.current ? commands : null,
+			loadingMessage: isGeneratingBranchName
+				? "Generating branch name..."
+				: "Creating workspace...",
 		});
 	}, [
 		attachments.files,
@@ -370,19 +278,19 @@ function PromptGroupInner({
 		branchName,
 		branchNameEdited,
 		buildLaunchRequest,
-		createFromPr,
-		createWorkspace,
 		firstIssueSlug,
 		generateBranchNameMutation,
 		isGeneratingBranchName,
+		isPending,
 		linkedPR,
 		projectId,
-		runAsyncAction,
 		setPendingWorkspace,
+		setIsGeneratingBranchNameGlobal,
+		submitCreate,
+		submitFromPR,
 		trimmedPrompt,
 		workspaceName,
 		workspaceNameEdited,
-		setIsGeneratingBranchNameGlobal,
 	]);
 
 	const handlePromptSubmit = useCallback(() => {
@@ -391,25 +299,6 @@ function PromptGroupInner({
 
 	const handleBaseBranchSelect = (selectedBaseBranch: string) => {
 		updateDraft({ baseBranch: selectedBaseBranch });
-	};
-
-	const addLinkedIssue = (slug: string, title: string) => {
-		if (linkedIssues.some((issue) => issue.slug === slug)) return;
-		updateDraft({ linkedIssues: [...linkedIssues, { slug, title }] });
-	};
-
-	const removeLinkedIssue = (slug: string) => {
-		updateDraft({
-			linkedIssues: linkedIssues.filter((issue) => issue.slug !== slug),
-		});
-	};
-
-	const setLinkedPR = (pr: LinkedPR) => {
-		updateDraft({ linkedPR: pr });
-	};
-
-	const removeLinkedPR = () => {
-		updateDraft({ linkedPR: null });
 	};
 
 	return (
@@ -470,48 +359,14 @@ function PromptGroupInner({
 				maxFileSize={10 * 1024 * 1024}
 				className="[&>[data-slot=input-group]]:rounded-[13px] [&>[data-slot=input-group]]:border-[0.5px] [&>[data-slot=input-group]]:shadow-none [&>[data-slot=input-group]]:bg-foreground/[0.02]"
 			>
-				{(linkedPR ||
-					linkedIssues.length > 0 ||
-					attachments.files.length > 0) && (
-					<div className="flex flex-wrap items-start gap-2 px-3 pt-3 self-stretch">
-						<AnimatePresence initial={false}>
-							{linkedPR && (
-								<motion.div
-									key="linked-pr"
-									initial={{ opacity: 0, scale: 0.8 }}
-									animate={{ opacity: 1, scale: 1 }}
-									exit={{ opacity: 0, scale: 0.8 }}
-									transition={{ duration: 0.15 }}
-								>
-									<LinkedPRPill
-										prNumber={linkedPR.prNumber}
-										title={linkedPR.title}
-										state={linkedPR.state}
-										onRemove={removeLinkedPR}
-									/>
-								</motion.div>
-							)}
-							{linkedIssues.map((issue) => (
-								<motion.div
-									key={issue.slug}
-									initial={{ opacity: 0, scale: 0.8 }}
-									animate={{ opacity: 1, scale: 1 }}
-									exit={{ opacity: 0, scale: 0.8 }}
-									transition={{ duration: 0.15 }}
-								>
-									<LinkedIssuePill
-										slug={issue.slug}
-										title={issue.title}
-										onRemove={() => removeLinkedIssue(issue.slug)}
-									/>
-								</motion.div>
-							))}
-						</AnimatePresence>
-						<PromptInputAttachments>
-							{(file) => <PromptInputAttachment data={file} />}
-						</PromptInputAttachments>
-					</div>
-				)}
+				<LinkedResourcePills
+					linkedPR={linkedPR}
+					linkedIssues={linkedIssues}
+					hasAttachments={attachments.files.length > 0}
+					onRemovePR={removeLinkedPR}
+					onRemoveIssue={removeLinkedIssue}
+					className="flex flex-wrap items-start gap-2 px-3 pt-3 self-stretch"
+				/>
 				<PromptInputTextarea
 					autoFocus
 					placeholder="What do you want to do?"
@@ -549,6 +404,13 @@ function PromptGroupInner({
 							onOpenPRLink={() =>
 								requestAnimationFrame(() => setPRLinkOpen(true))
 							}
+							trigger={
+								<PromptInputButton
+									className={`${PILL_BUTTON_CLASS} w-[22px]`}
+								>
+									<PlusIcon className="size-3.5" />
+								</PromptInputButton>
+							}
 						/>
 						<IssueLinkCommand
 							variant="popover"
@@ -566,13 +428,13 @@ function PromptGroupInner({
 						/>
 						<PromptInputSubmit
 							className="size-[22px] rounded-full border border-transparent bg-foreground/10 shadow-none p-[5px] hover:bg-foreground/20"
-							disabled={createWorkspace.isPending || createFromPr.isPending}
+							disabled={isPending}
 							onClick={(e) => {
 								e.preventDefault();
 								void handleCreate();
 							}}
 						>
-							{createWorkspace.isPending || createFromPr.isPending ? (
+							{isPending ? (
 								<Loader2Icon className="size-3.5 animate-spin text-muted-foreground" />
 							) : (
 								<ArrowUpIcon className="size-3.5 text-muted-foreground" />
